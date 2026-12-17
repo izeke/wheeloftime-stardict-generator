@@ -49,41 +49,23 @@ source .venv/Scripts/activate  # Windows (Git Bash)
 
 ## Usage
 
-Pass the path to either a single `book-XX.json` file or the entire `assets/data` directory to `generator.py`.
+Run `generator.py` by passing the path to either a **single book JSON file** or the entire **`assets/data` directory**.
 
 ### Convert All Books
-
-Generates one StarDict folder per book in `./dist` using the default `grouped` mode:
-
+Generates one StarDict folder per book in `./dist`:
 ```bash
 python generator.py ../wheeloftime-compendium-app/assets/data
 ```
 
 ### Convert a Single Book
-
 ```bash
 python generator.py ../wheeloftime-compendium-app/assets/data/book-04.json
 ```
 
-### CLI Options
-
-| Flag | Description | Default |
-| :--- | :--- | :--- |
-| `input_path` | Path to a `book-XX.json` file or the `assets/data` folder | *(Required)* |
-| `-m`, `--mode` | Entry layout mode: `grouped` or `per-chapter` | `grouped` |
-| `-o`, `--output` | Output directory for generated StarDict folders | `./dist` |
-
-#### Layout Modes (`--mode`)
-
-* **`grouped`** *(default)*: Combines all chapter entries for a character within a book into a single dictionary card, ordered chronologically with chapter headers.
-* **`per-chapter`**: Creates separate headword entries for each chapter update (e.g., `Rand (Ch 01)`, `Rand (Ch 14)`), allowing chapter-level spoiler isolation when paired with fuzzy search.
-
+### Custom Output Folder (`--output` / `-o`)
+By default, generated StarDict folders are saved to `./dist`. Specify a custom directory with `-o`:
 ```bash
-# Generate per-chapter entries
-python generator.py ../wheeloftime-compendium-app/assets/data --mode per-chapter
-
-# Output to a custom directory
-python generator.py ../wheeloftime-compendium-app/assets/data --mode per-chapter -o dist_chapters
+python generator.py ../wheeloftime-compendium-app/assets/data -o custom_dist
 ```
 
 ## Installing on KOReader

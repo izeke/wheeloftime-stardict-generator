@@ -1,5 +1,4 @@
 import argparse
-import gzip
 import json
 import re
 import struct
@@ -26,10 +25,14 @@ BOOK_TITLES = {
 }
 
 MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(#[^)]+\)")
+MD_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
+MD_ITALIC_RE = re.compile(r"(?<!\w)_([^_]+)_(?!\w)")
 
 
 def clean_markdown(text: str) -> str:
     text = MD_LINK_RE.sub(r"<b>\1</b>", text)
+    text = MD_BOLD_RE.sub(r"<b>\1</b>", text)
+    text = MD_ITALIC_RE.sub(r"<i>\1</i>", text)
     return text.replace("\r\n", "<br>").replace("\n", "<br>").replace("\t", " ").strip()
 
 
@@ -40,14 +43,6 @@ def format_book_meta(stem: str) -> tuple[str, str]:
         title = BOOK_TITLES.get(num, f"Book {int(num)}")
         return f"WoT {num} - {title}", f"WoT_Book_{num}"
     return f"WoT - {stem}", f"WoT_{stem}"
-
-
-def extract_ch_label(chapter_str: str) -> str:
-    match = re.search(r"Chapter\s+(\d+)", chapter_str, re.IGNORECASE)
-    if match:
-        return f"Ch {match.group(1).zfill(2)}"
-    first_word = chapter_str.split(":")[0].strip()
-    return first_word if first_word else "Intro"
 
 
 def generate_aliases(name: str) -> set[str]:
@@ -67,25 +62,15 @@ def generate_aliases(name: str) -> set[str]:
     return aliases
 
 
-def build_grouped_entries(records: list[dict]) -> list[tuple[str, str]]:
-    grouped = defaultdict(list)
-    char_names = {}
-
+def build_entries(records: list[dict]) -> list[tuple[str, str]]:
+    entries = []
     for item in records:
-        char_id = item["id"]
-        char_names[char_id] = item["name"]
+        name = item["name"]
         chapter = item.get("chapter", "").strip()
         info = clean_markdown(item.get("info", ""))
-        if chapter:
-            grouped[char_id].append(f"<i>({chapter})</i> {info}")
-        else:
-            grouped[char_id].append(info)
 
-    entries = []
-    for char_id, blurbs in grouped.items():
-        name = char_names[char_id]
-        body = "<br><br>".join(blurbs)
-        definition = f"<b>{name}</b><br>{body}"
+        header = f"<b>{name}</b> <i>({chapter})</i>" if chapter else f"<b>{name}</b>"
+        definition = f"{header}<br>{info}"
 
         for lookup_key in sorted(generate_aliases(name)):
             entries.append((lookup_key, definition))
@@ -93,22 +78,10 @@ def build_grouped_entries(records: list[dict]) -> list[tuple[str, str]]:
     return entries
 
 
-def build_per_chapter_entries(records: list[dict]) -> list[tuple[str, str]]:
-    entries = []
-    for item in records:
-        name = item["name"]
-        chapter = item.get("chapter", "").strip()
-        ch_short = extract_ch_label(chapter)
-        info = clean_markdown(item.get("info", ""))
-
-        header = f"<b>{name}</b> <i>({chapter})</i>" if chapter else f"<b>{name}</b>"
-        definition = f"{header}<br>{info}"
-
-        for alias in sorted(generate_aliases(name)):
-            headword = f"{alias} ({ch_short})"
-            entries.append((headword, definition))
-
-    return entries
+def stardict_sort_key(word: str) -> tuple[bytes, bytes]:
+    b = word.encode("utf-8")
+    ascii_lower = bytes(c + 32 if 65 <= c <= 90 else c for c in b)
+    return (ascii_lower, b)
 
 
 def write_stardict(entries: list[tuple[str, str]], out_dir: Path, base_name: str, dict_title: str):
@@ -117,32 +90,32 @@ def write_stardict(entries: list[tuple[str, str]], out_dir: Path, base_name: str
         if defn not in parsed[word]:
             parsed[word].append(defn)
 
-    sorted_words = sorted(parsed.keys(), key=lambda w: (w.lower(), w))
+    sorted_words = sorted(parsed.keys(), key=stardict_sort_key)
 
     dict_bytes = bytearray()
     idx_bytes = bytearray()
 
     for word in sorted_words:
-        combined_def = "<hr>".join(parsed[word]).encode("utf-8")
-        offset = len(dict_bytes)
-        size = len(combined_def)
-        dict_bytes.extend(combined_def)
+        for defn in parsed[word]:
+            encoded_def = defn.encode("utf-8")
+            offset = len(dict_bytes)
+            size = len(encoded_def)
+            dict_bytes.extend(encoded_def)
 
-        idx_bytes.extend(word.encode("utf-8") + b"\x00")
-        idx_bytes.extend(struct.pack(">II", offset, size))
+            idx_bytes.extend(word.encode("utf-8") + b"\x00")
+            idx_bytes.extend(struct.pack(">II", offset, size))
 
-    dict_path = out_dir / f"{base_name}.dict.dz"
+    dict_path = out_dir / f"{base_name}.dict"
     idx_path = out_dir / f"{base_name}.idx"
     ifo_path = out_dir / f"{base_name}.ifo"
 
-    with gzip.open(dict_path, "wb") as f_dict:
-        f_dict.write(dict_bytes)
+    dict_path.write_bytes(dict_bytes)
     idx_path.write_bytes(idx_bytes)
 
     ifo_content = (
         "StarDict's dict ifo file\n"
         "version=2.4.2\n"
-        f"wordcount={len(sorted_words)}\n"
+        f"wordcount={sum(len(v) for v in parsed.values())}\n"
         f"idxfilesize={len(idx_bytes)}\n"
         f"bookname={dict_title}\n"
         "sametypesequence=h\n"
@@ -150,21 +123,17 @@ def write_stardict(entries: list[tuple[str, str]], out_dir: Path, base_name: str
     ifo_path.write_text(ifo_content, encoding="utf-8", newline="\n")
 
 
-def process_book_file(json_path: Path, output_root: Path, mode: str):
+def process_book_file(json_path: Path, output_root: Path):
     with open(json_path, "r", encoding="utf-8") as f:
         records = json.load(f)
 
-    if mode == "per-chapter":
-        entries = build_per_chapter_entries(records)
-    else:
-        entries = build_grouped_entries(records)
-
+    entries = build_entries(records)
     dict_title, folder_name = format_book_meta(json_path.stem)
     book_out_dir = output_root / folder_name
     book_out_dir.mkdir(parents=True, exist_ok=True)
 
     write_stardict(entries, book_out_dir, folder_name, dict_title)
-    print(f"[BUILD] {json_path.name} [{mode}] -> {dict_title} ({len(entries)} lookup keys)")
+    print(f"[BUILD] {json_path.name} -> {dict_title} ({len(records)} characters, {len(entries)} lookup keys)")
 
 
 def main():
@@ -175,13 +144,6 @@ def main():
         "input_path",
         type=Path,
         help="Path to a book-XX.json file or the assets/data folder",
-    )
-    parser.add_argument(
-        "-m",
-        "--mode",
-        choices=["grouped", "per-chapter"],
-        default="grouped",
-        help="Layout mode: 'grouped' combines chapters into one card per character (default); 'per-chapter' creates separate entries per chapter",
     )
     parser.add_argument(
         "-o",
@@ -208,7 +170,7 @@ def main():
         sys.exit(1)
 
     for json_file in files:
-        process_book_file(json_file, args.output, args.mode)
+        process_book_file(json_file, args.output)
 
     print(f"\nSuccess! All StarDict folders are ready in: {args.output.resolve()}")
 
