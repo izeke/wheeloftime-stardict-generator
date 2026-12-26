@@ -1,6 +1,6 @@
 # Wheel of Time StarDict Generator for KOReader
 
-Generates spoiler-free **StarDict** dictionaries (`.ifo`, `.idx`, `.dict.dz`) for **KOReader** from the Wheel of Time Compendium character dataset. Built using only Python's standard library with zero external dependencies.
+Generates spoiler-free **StarDict** dictionaries (`.ifo`, `.idx`, `.dict`) for **KOReader** from the Wheel of Time Compendium character dataset. Built using only Python's standard library with zero external dependencies.
 
 ## Data Source
 
@@ -20,7 +20,7 @@ Upstream data is not bundled in this repository. Clone the data repository along
 Clone both repositories as sibling directories:
 
 ```bash
-git clone https://github.com/izeke/wheeloftime-stardict-generator
+git clone https://github.com
 git clone https://github.com/silvermast/wheeloftime-compendium-app.git
 ```
 
@@ -49,7 +49,7 @@ source .venv/Scripts/activate  # Windows (Git Bash)
 
 ## Usage
 
-Run `generator.py` by passing the path to either a **single book JSON file** or the entire **`assets/data` directory**.
+Run `generator.py` by passing the path to either a **single book JSON file** or the entire **`assets/data` directory**. By default, each generated book dictionary cumulatively includes characters from earlier books (updated with their latest bio up to that volume) and indexes first names, surnames, nicknames, and titled names.
 
 ### Convert All Books
 Generates one StarDict folder per book in `./dist`:
@@ -62,6 +62,12 @@ python generator.py ../wheeloftime-compendium-app/assets/data
 python generator.py ../wheeloftime-compendium-app/assets/data/book-04.json
 ```
 
+### Single-Book Only (`--no-cumulative`)
+Exclude characters carried over from earlier books and include only characters explicitly listed in that book's JSON file:
+```bash
+python generator.py ../wheeloftime-compendium-app/assets/data/book-04.json --no-cumulative
+```
+
 ### Custom Output Folder (`--output` / `-o`)
 By default, generated StarDict folders are saved to `./dist`. Specify a custom directory with `-o`:
 ```bash
@@ -72,20 +78,20 @@ python generator.py ../wheeloftime-compendium-app/assets/data -o custom_dist
 
 ### 1. Transfer Files
 
-1. Connect the e-reader to a computer via USB.
+1. Connect the e-reader to a computer via USB (or transfer over Wi-Fi via KOReader's SSH server or Cloud Storage/FTP).
 2. Enable hidden files/folders in the file manager so dot-prefixed directories (such as `.adds`) are visible.
 3. Copy the desired book folder(s) (e.g., `dist/WoT_Book_01`) into KOReader's dictionary path:
    * **Kobo:** `.adds/koreader/data/dict/`
    * **Kindle:** `koreader/data/dict/`
    * **Android:** `koreader/data/dict/`
-4. Safely eject the device.
+4. Safely eject the device (or restart KOReader if replacing existing dictionary files).
 
 ### 2. Enable and Configure in KOReader
 
 1. Open any book in **KOReader**.
 2. Open the top menu and navigate to **Search (magnifying glass icon) > Settings > Dictionary settings**.
 3. Open **Manage dictionaries** and enable **only the dictionary for the book currently being read** (leave subsequent books unchecked to prevent cross-book spoilers).
-4. Enable **Fuzzy search** in **Dictionary settings** so single-word lookups match full names, nicknames, and `(Ch XX)` headwords.
+4. Enable **Fuzzy search** in **Dictionary settings** so single-word taps and possessive forms match character entries cleanly.
 
 ### 3. Pin as Default Dictionary for a Book
 
@@ -95,5 +101,5 @@ python generator.py ../wheeloftime-compendium-app/assets/data -o custom_dist
 
 ## Notes
 
-* Built to parse the schema from [silvermast/wheeloftime-compendium-app](https://github.com), based on [Karl Hammond's WoT Compendium](https://github.io).
+* Built to parse the schema from [silvermast/wheeloftime-compendium-app](https://github.com/silvermast/wheeloftime-compendium-app), based on [Karl Hammond's WoT Compendium](https://hammondkd.github.io/WoT-compendium/).
 * Initial code and documentation were drafted with AI assistance and tested locally on KOReader.
