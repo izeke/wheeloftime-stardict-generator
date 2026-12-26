@@ -3,6 +3,9 @@ import json
 import re
 import struct
 import sys
+import html
+import shutil
+import subprocess
 from collections import defaultdict
 from pathlib import Path
 
@@ -144,6 +147,166 @@ def write_stardict(entries: list[tuple[str, str]], out_dir: Path, base_name: str
     )
     ifo_path.write_text(ifo_content, encoding="utf-8", newline="\n")
 
+def find_kindlegen(explicit_path: Path | None) -> Path | None:
+    if explicit_path:
+        return explicit_path if explicit_path.exists() else None
+
+    which_kg = shutil.which("kindlegen")
+    if which_kg:
+        return Path(which_kg)
+
+    search_roots = [
+        Path.home() / "AppData/Local/Amazon",
+        Path("C:/Program Files/Amazon"),
+        Path("C:/Program Files (x86)/Amazon"),
+        Path("/Applications"),
+    ]
+    for root in search_roots:
+        if root.exists():
+            for m in sorted(root.rglob("kindlegen*"), reverse=True):
+                if m.is_file() and m.name.lower() in ("kindlegen.exe", "kindlegen"):
+                    return m
+
+    # Auto-detect Kindle Previewer 4 MSIX install on Windows
+    # Auto-detect Kindle Previewer 4 MSIX install on Windows and cache outside WindowsApps
+    if sys.platform == "win32":
+        cached_kg = Path.home() / "AppData/Local/Amazon/kindlegen.exe"
+        if cached_kg.exists():
+            return cached_kg
+        try:
+            ps_cmd = (
+                'Get-ChildItem -Path (Get-AppxPackage | Where-Object {$_.Name -like "*Kindle*"}).InstallLocation '
+                '-Recurse -Filter "kindlegen.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName'
+            )
+            res = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-Command", ps_cmd],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            found = res.stdout.strip()
+            if found and Path(found).exists():
+                cached_kg.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(found, cached_kg)
+                return cached_kg
+        except Exception as e:
+            print(f"Warning: Could not auto-cache kindlegen.exe from WindowsApps: {e}")
+
+
+    return None
+
+
+def write_kindle(
+    records: list[dict],
+    output_root: Path,
+    base_name: str,
+    dict_title: str,
+    kindlegen_path: Path | None,
+):
+    src_dir = output_root / f"{base_name}_kindle_src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+
+    html_name = f"{base_name}.html"
+    opf_name = f"{base_name}.opf"
+    mobi_name = f"{base_name}.mobi"
+
+    entry_blocks = []
+    for item in records:
+        name = item["name"]
+        chapter = item.get("chapter", "").strip()
+        source_book = item.get("_source_book", "")
+        info = clean_markdown(item.get("info", ""))
+
+        context_parts = [p for p in (source_book, chapter) if p]
+        context_str = f" <i>({html.escape(', '.join(context_parts))})</i>" if context_parts else ""
+
+        aliases = sorted(generate_aliases(name))
+        primary_orth = html.escape(name)
+        infl_tags = "\n".join(
+            f'        <idx:iform value="{html.escape(alias, quote=True)}" />'
+            for alias in aliases
+            if alias != name
+        )
+
+        if infl_tags:
+            orth_block = (
+                f'      <idx:orth value="{primary_orth}">\n'
+                f"        <idx:infl>\n{infl_tags}\n        </idx:infl>\n"
+                f"      </idx:orth>"
+            )
+        else:
+            orth_block = f'      <idx:orth value="{primary_orth}" />'
+
+        entry_blocks.append(
+            f'    <idx:entry name="character" scriptable="yes" spell="yes">\n'
+            f"{orth_block}\n"
+            f"      <p><b>{primary_orth}</b>{context_str}<br/>{info}</p>\n"
+            f"    </idx:entry>\n    <hr/>"
+        )
+
+    ns_idx = "https://" + "https://mobipocket.com"
+    ns_mbp = "https://" + "https://mobipocket.com"
+    ns_opf = "http://" + "www.idpf.org/2007/opf"
+    ns_dc = "http://" + "purl.org/dc/elements/1.1/"
+
+    content_html = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        f'<html xmlns:idx="{ns_idx}" xmlns:mbp="{ns_mbp}">\n'
+        "  <head>\n"
+        '    <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />\n'
+        f"    <title>{html.escape(dict_title)}</title>\n"
+        "  </head>\n"
+        "  <body>\n"
+        "    <mbp:frameset>\n"
+        + "\n".join(entry_blocks)
+        + "\n    </mbp:frameset>\n"
+        "  </body>\n"
+        "</html>\n"
+    )
+    (src_dir / html_name).write_text(content_html, encoding="utf-8", newline="\n")
+
+    opf_content = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        f'<package unique-identifier="uid" version="2.0" xmlns="{ns_opf}">\n'
+        f'  <metadata xmlns:dc="{ns_dc}">\n'
+        f'    <dc:identifier id="uid">{base_name}</dc:identifier>\n'
+        f"    <dc:title>{html.escape(dict_title)}</dc:title>\n"
+        "    <dc:language>en</dc:language>\n"
+        "    <x-metadata>\n"
+        "      <DictionaryInLanguage>en</DictionaryInLanguage>\n"
+        "      <DictionaryOutLanguage>en</DictionaryOutLanguage>\n"
+        "      <DefaultLookupIndex>character</DefaultLookupIndex>\n"
+        "    </x-metadata>\n"
+        "  </metadata>\n"
+        "  <manifest>\n"
+        f'    <item id="content" href="{html_name}" media-type="application/xhtml+xml" />\n'
+        "  </manifest>\n"
+        "  <spine>\n"
+        '    <itemref idref="content" />\n'
+        "  </spine>\n"
+        "</package>\n"
+    )
+    (src_dir / opf_name).write_text(opf_content, encoding="utf-8", newline="\n")
+
+    if not kindlegen_path:
+        print(f"  [KINDLE SRC] Saved OPF/HTML to {src_dir} (install Kindle Previewer 3 / kindlegen to compile .mobi)")
+        return
+
+    res = subprocess.run(
+        [str(kindlegen_path), opf_name, "-o", mobi_name],
+        cwd=src_dir,
+        capture_output=True,
+        text=True,
+    )
+
+    built_mobi = src_dir / mobi_name
+    if built_mobi.exists():
+        final_mobi = output_root / mobi_name
+        shutil.move(str(built_mobi), str(final_mobi))
+        shutil.rmtree(src_dir)
+        print(f"  [KINDLE MOBI] Built {final_mobi}")
+    else:
+        print(f"  [KINDLE ERROR] kindlegen failed (code {res.returncode}):\n{res.stdout}\n{res.stderr}")
 
 def load_cumulative_records(target_file: Path) -> list[dict]:
     """Merges book-00.json up through target_file, keeping each character's latest bio."""
@@ -169,31 +332,58 @@ def load_cumulative_records(target_file: Path) -> list[dict]:
     return list(merged_by_id.values())
 
 
-def process_book_file(json_path: Path, output_root: Path, cumulative: bool):
+def process_book_file(
+    json_path: Path,
+    output_root: Path,
+    cumulative: bool,
+    out_format: str,
+    kindlegen_path: Path | None,
+):
     if cumulative and re.search(r"book-\d+", json_path.stem, re.IGNORECASE):
         records = load_cumulative_records(json_path)
     else:
         with open(json_path, "r", encoding="utf-8") as f:
             records = json.load(f)
 
-    entries = build_entries(records)
     dict_title, folder_name = format_book_meta(json_path.stem)
-    book_out_dir = output_root / folder_name
-    book_out_dir.mkdir(parents=True, exist_ok=True)
-
-    write_stardict(entries, book_out_dir, folder_name, dict_title)
     mode_label = "cumulative" if cumulative else "book-only"
-    print(f"[BUILD] {json_path.name} ({mode_label}) -> {dict_title} ({len(records)} characters, {len(entries)} lookup keys)")
+    print(f"[BUILD] {json_path.name} ({mode_label}) -> {dict_title} ({len(records)} characters)")
+
+    if out_format in ("stardict", "both"):
+        entries = build_entries(records)
+        book_out_dir = output_root / "stardict" / folder_name
+        book_out_dir.mkdir(parents=True, exist_ok=True)
+        write_stardict(entries, book_out_dir, folder_name, dict_title)
+        print(f"  [STARDICT] Built {book_out_dir} ({len(entries)} lookup keys)")
+
+    if out_format in ("kindle", "both"):
+        kindle_out_dir = output_root / "kindle"
+        kindle_out_dir.mkdir(parents=True, exist_ok=True)
+        write_kindle(records, kindle_out_dir, folder_name, dict_title, kindlegen_path)
+
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Convert SilverMast WoT Compendium JSON files into KOReader StarDict dictionaries."
+        description="Convert SilverMast WoT Compendium JSON files into KOReader StarDict and Kindle dictionaries."
     )
     parser.add_argument(
         "input_path",
         type=Path,
         help="Path to a book-XX.json file or the assets/data folder",
+    )
+    parser.add_argument(
+        "-f",
+        "--format",
+        choices=["stardict", "kindle", "both"],
+        default="stardict",
+        help="Output dictionary format: 'stardict' (default), 'kindle', or 'both'",
+    )
+    parser.add_argument(
+        "--kindlegen",
+        type=Path,
+        default=None,
+        help="Optional path to kindlegen executable (auto-detected from PATH or Kindle Previewer 3 if omitted)",
     )
     parser.add_argument(
         "--no-cumulative",
@@ -205,13 +395,17 @@ def main():
         "--output",
         type=Path,
         default=Path("dist"),
-        help="Output directory for StarDict folders (default: ./dist)",
+        help="Output directory for generated dictionaries (default: ./dist)",
     )
     args = parser.parse_args()
 
     if not args.input_path.exists():
         print(f"Error: Path not found -> {args.input_path}")
         sys.exit(1)
+
+    kindlegen_path = None
+    if args.format in ("kindle", "both"):
+        kindlegen_path = find_kindlegen(args.kindlegen)
 
     args.output.mkdir(parents=True, exist_ok=True)
 
@@ -225,9 +419,15 @@ def main():
         sys.exit(1)
 
     for json_file in files:
-        process_book_file(json_file, args.output, cumulative=not args.no_cumulative)
+        process_book_file(
+            json_file,
+            args.output,
+            cumulative=not args.no_cumulative,
+            out_format=args.format,
+            kindlegen_path=kindlegen_path,
+        )
 
-    print(f"\nSuccess! All StarDict folders are ready in: {args.output.resolve()}")
+    print(f"\nSuccess! Generated dictionaries are saved in: {args.output.resolve()}")
 
 
 if __name__ == "__main__":
